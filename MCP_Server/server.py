@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Dict, Any, List, Union
+from .audio_tools import analyze_audio_content, detect_silence
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, 
@@ -320,6 +321,60 @@ def set_track_name(ctx: Context, track_index: int, name: str) -> str:
         return f"Error setting track name: {str(e)}"
 
 @mcp.tool()
+def set_track_solo(ctx: Context, track_index: int, solo: bool) -> str:
+    """
+    Set the solo state of a track.
+    
+    Parameters:
+    - track_index: The index of the track
+    - solo: True to solo, False to unsolo
+    """
+    try:
+        ableton = get_ableton_connection()
+        result = ableton.send_command("set_track_solo", {"track_index": track_index, "solo": solo})
+        state = "solod" if result.get("solo", solo) else "unsolod"
+        return f"Track {track_index} is now {state}"
+    except Exception as e:
+        logger.error(f"Error setting track solo: {str(e)}")
+        return f"Error setting track solo: {str(e)}"
+
+@mcp.tool()
+def set_track_mute(ctx: Context, track_index: int, mute: bool) -> str:
+    """
+    Set the mute state of a track.
+    
+    Parameters:
+    - track_index: The index of the track
+    - mute: True to mute, False to unmute
+    """
+    try:
+        ableton = get_ableton_connection()
+        result = ableton.send_command("set_track_mute", {"track_index": track_index, "mute": mute})
+        state = "muted" if result.get("mute", mute) else "unmuted"
+        return f"Track {track_index} is now {state}"
+    except Exception as e:
+        logger.error(f"Error setting track mute: {str(e)}")
+        return f"Error setting track mute: {str(e)}"
+
+@mcp.tool()
+def set_track_arm(ctx: Context, track_index: int, arm: bool) -> str:
+    """
+    Set the arm (record enable) state of a track.
+    
+    Parameters:
+    - track_index: The index of the track
+    - arm: True to arm, False to disarm
+    """
+    try:
+        ableton = get_ableton_connection()
+        result = ableton.send_command("set_track_arm", {"track_index": track_index, "arm": arm})
+        state = "armed" if result.get("arm", arm) else "disarmed"
+        return f"Track {track_index} is now {state}"
+    except Exception as e:
+        logger.error(f"Error setting track arm: {str(e)}")
+        return f"Error setting track arm: {str(e)}"
+
+@mcp.tool()
 def create_clip(ctx: Context, track_index: int, clip_index: int, length: float = 4.0) -> str:
     """
     Create a new MIDI clip in the specified track and clip slot.
@@ -602,6 +657,72 @@ def get_browser_items_at_path(ctx: Context, path: str) -> str:
         else:
             logger.error(f"Error getting browser items at path: {error_msg}")
             return f"Error getting browser items at path: {error_msg}"
+
+@mcp.tool()
+def analyze_clip_audio(ctx: Context, track_index: int, clip_index: int) -> str:
+    """
+    Analyze the audio content of a clip to extract musical features.
+    Useful for 'listening' to a track to understand its content (brightness, tempo, etc.).
+    Only works on Audio Clips.
+    
+    Parameters:
+    - track_index: The index of the track containing the clip
+    - clip_index: The index of the clip slot
+    """
+    try:
+        ableton = get_ableton_connection()
+        # First get the clip info to find the file path
+        track_info = ableton.send_command("get_track_info", {"track_index": track_index})
+        
+        if not track_info.get("clip_slots"):
+            return "No clip slots found on track"
+            
+        if clip_index >= len(track_info["clip_slots"]):
+            return "Clip index out of range"
+            
+        slot = track_info["clip_slots"][clip_index]
+        if not slot.get("has_clip"):
+            return "No clip in this slot"
+            
+        clip = slot.get("clip", {})
+        if not clip.get("is_audio_clip"):
+            return "This tool only works on audio clips. For MIDI clips, freeze/flatten first."
+            
+        file_path = clip.get("file_path")
+        if not file_path:
+            return "Could not determine file path for this clip"
+            
+        # Run local analysis
+        analysis = analyze_audio_content(file_path)
+        return json.dumps(analysis, indent=2)
+        
+    except Exception as e:
+        logger.error(f"Error analyzing clip: {str(e)}")
+        return f"Error analyzing clip: {str(e)}"
+
+@mcp.tool()
+def remove_silence_from_clip(ctx: Context, track_index: int, clip_index: int, threshold_db: float = -60.0) -> str:
+    """
+    Analyze an audio clip for silence and return suggested edit points.
+    Does NOT modify the clip yet, but returns the non-silent intervals.
+    """
+    try:
+        ableton = get_ableton_connection()
+        track_info = ableton.send_command("get_track_info", {"track_index": track_index})
+        slot = track_info["clip_slots"][clip_index]
+        clip = slot.get("clip", {})
+        
+        if not clip.get("is_audio_clip"):
+            return "This tool only works on audio clips."
+            
+        file_path = clip.get("file_path")
+        if not file_path:
+            return "Could not determine file path"
+            
+        intervals = detect_silence(file_path, threshold_db)
+        return f"Found {len(intervals)} non-silent intervals: {intervals}. (Note: Auto-slicing not yet implemented)"
+    except Exception as e:
+        return f"Error detecting silence: {str(e)}"
 
 @mcp.tool()
 def load_drum_kit(ctx: Context, track_index: int, rack_uri: str, kit_path: str) -> str:
